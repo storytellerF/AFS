@@ -1,13 +1,68 @@
 # 开发与验证
 
-使用 JDK 21、仓库内的 Gradle Wrapper 和 `gradle/libs.versions.toml` 指定的 Android SDK。
-Windows 下将以下命令的 `./gradlew` 换成 `./gradlew.bat`。
+使用 JDK 21、仓库内的 Gradle Wrapper，以及 [Gradle 版本目录](gradle/libs.versions.toml)中 `compileSdk` 指定的 Android SDK。
+Windows 下将以下命令的 `./gradlew` 换成 `./gradlew.bat`。从 PowerShell 执行发布命令时，去掉行尾的 `\` 并将命令合并为一行。
+
+## 构建与测试
+
+构建全部模块。
+
+```shell
+./gradlew build
+```
+
+运行单元测试。
+
+```shell
+./gradlew test
+```
+
+运行静态检查。
+
+```shell
+./gradlew detekt
+```
+
+生成覆盖率报告。
+
+```shell
+./gradlew koverHtmlReport
+```
+
+## 扩展文件系统
+
+- 新增文件系统实现时，实现 `FileInstanceFactory` 或 `FileInstanceFactory2`，并在 `src/main/resources/META-INF/services/com.storyteller_f.file_system.FileInstanceFactory` 中注册。
+- 如需接入 NIO `FileSystemProvider`，同时在 `src/main/resources/META-INF/services/java.nio.file.spi.FileSystemProvider` 中注册。
+
+## 发布
+
+用以下命令发布到 Maven Local。
+
+```shell
+./gradlew clean -xtest -xlint assemble publishToMavenLocal \
+  -Pgroup=io.github.storytellerf \
+  -Pversion='<version>'
+```
+
+发布到 Maven Central 需要 Central Portal 凭据和 GPG 签名密钥。
+
+```shell
+./gradlew publishAllPublicationsToMavenCentralRepository \
+  -PmavenCentralUsername='<central-username>' \
+  -PmavenCentralPassword='<central-password>' \
+  -PsigningInMemoryKey='<base64-gpg-private-key>' \
+  -PsigningInMemoryKeyPassword='<gpg-passphrase>' \
+  -Pgroup=io.github.storytellerf \
+  -Pversion='<version>'
+```
+
+发布关联形如 `v1.2.3` tag 的 GitHub Release（包括预发布）后，GitHub Actions 会使用 `CENTRAL_USERNAME`、`CENTRAL_PASSWORD`、`GPG_PRIVATE_KEY` 和 `GPG_PASSPHRASE` secrets 自动发布，版本号从 Release 关联的 tag 去掉 `v` 前缀得到。仅推送 tag 不会触发发布。
 
 ## CI Gradle 缓存
 
 Test workflow 在推送 `main` 和面向 `main` 的 PR 上运行
 `./gradlew detekt testDebugUnitTest assembleDebug`。仅 `main` 的 push 可写入缓存；
-PR 和 tag 发布只读取缓存。并发组按 PR 编号或分支 ref 区分，避免不同 PR 和
+PR 和 Publish workflow 只读取缓存。并发组按 PR 编号或分支 ref 区分，避免不同 PR 和
 `main` 相互取消，同时取消同一组的过时运行。
 
 Test 和 Publish 保留 `setup-gradle` 默认的 `enhanced` provider，不设置
@@ -29,47 +84,9 @@ Gradle 步骤耗时；缓存体积记录当前 provider 所有条目的合计，
 热运行指新 runner 恢复 User Home，
 并非保留工作区的 UP-TO-DATE 运行。单次冷热样本不能当作稳定性能基准。
 
-新增成本为每次未被取消的 `main` push 执行一个 `ubuntu-latest` 验证 job，
-runner 时间约等于该 job 的完整耗时；PR 原有验证数量不变。具体费用取决于仓库
-可见性和账户额度，不将 runner 分钟直接视为付费分钟。
+每次未被取消的 `main` push 会运行一个 `ubuntu-latest` 验证 job，运行时间约等于完整 job 耗时。费用取决于仓库可见性和账户额度。
 
-### Issue #17 enhanced 实测（2026-10-25）
-
-在公开 fork `AgentStart1/AFS` 验证默认 enhanced；配置提交为 `7b335f9`，
-两个 workflow 均不设置 `cache-provider`，运行日志显示 `cache-provider: enhanced`。
-开始前没有 enhanced 条目；此前的一个 basic 条目保留，但未用于本次恢复或体积统计。
-三轮均在新的 `ubuntu-latest` runner 上使用 JDK 21、Gradle Wrapper 9.8.1，
-执行相同的 `detekt testDebugUnitTest assembleDebug`，全部成功。
-验证 PR 仅追加缓存核查说明，没有改变构建或缓存配置。
-
-| 场景 | 完整 job | Gradle 步骤 | 恢复 / 保存条目 | 运行记录 |
-| --- | --- | --- | --- | --- |
-| main enhanced 冷运行 | 232 秒 | 214 秒 | 0 / 8 | [attempt 1](https://github.com/AgentStart1/AFS/actions/runs/40158161215/attempts/1) |
-| main 热运行，新 runner | 171 秒 | 136 秒 | 8 / 0 | [attempt 2](https://github.com/AgentStart1/AFS/actions/runs/40158161215/attempts/2) |
-| 缓存生成后创建的新 PR | 137 秒 | 112 秒 | 8 / 0，只读 | [PR 验证](https://github.com/AgentStart1/AFS/actions/runs/40158449290) |
-
-冷运行日志显示 `Gradle User Home cache not found. Will initialize empty.`，
-结束摘要为 `0 restored (0Mb), 8 saved (1192Mb)`。保存的入口 key 为
-`gradle-home-v2|Linux-X64|validate[3beed8b027db7880bb219b74c2544332]-7b335f9fd8b8310c3e0896f275b57aa9cdc06833`。
-main 重跑精确恢复这个入口和其余七个条目；同 key 已存在，因此不再保存。
-
-PR 的请求 key 包含不同的 merge commit，通过 restore-key 前缀匹配恢复上述
-main 入口（`Restored Key` 一致，`partial match found`），其余七个条目精确命中。
-结束摘要为 `8 restored (1192Mb), 0 saved (0Mb)`，Setup Gradle 输入为
-`cache-read-only: true`，日志明确显示
-`Cache is read-only: will not save state for use in subsequent builds`。
-
-缓存 API 在冷运行后及两轮恢复完成后返回相同的条目 ID 集合；其中 enhanced 的
-8 个条目均属于 `refs/heads/main`，合计 **1,249,813,826 字节（约 1.16 GiB）**，
-没有生成 `refs/pull/*` 缓存。该体积不包含旧 basic 条目。
-
-本组样本中，每个 main push 新增的 runner 时间为冷运行约 3.87 分钟、热运行
-约 2.85 分钟；三轮验收合计 540 秒（9 runner 分钟，不含排队）。公开仓库使用
-标准 GitHub-hosted runner 的运行时间免费，当前缓存体积也低于每仓库 10 GiB
-免费缓存额度，见 [GitHub Actions 计费说明](https://docs.github.com/en/billing/concepts/product-billing/github-actions)。
-单次样本不是稳定性能基准，也不能据此比较两个 provider 的性能。
-上游合并后仍需确认其首次 main 写入和后续 PR 恢复；fork 缓存不会跨仓库迁移。
-未执行实际 tag 发布或上传。
+2026-10-25 的缓存写入、恢复、体积与耗时记录见 [PR #21](https://github.com/storytellerF/AFS/pull/21)。该结果来自 fork。各仓库单独存放缓存，可用上面的步骤核对上游的写入与恢复。
 
 ## 模块并行与共享资源
 
@@ -142,7 +159,7 @@ Detekt 添加变体后缀。仓库原先没有共享 baseline 文件，因此无
 
 检查各模块的 `build/test-results/`、`build/reports/detekt/`，以及根项目的
 `build/reports/detekt/merge.sarif` 和 `build/reports/kover/`。
-以上命令不运行 instrumentation 或依赖外部服务的集成测试。
+宿主验证覆盖本地单元测试。修改 `file-system-local` 时，建议在已连接的 Android 设备或模拟器上另外运行 `./gradlew :file-system-local:connectedDebugAndroidTest`，检查系统版本相关的存储行为。`file-system-remote` 的 `docker_test` 和 `mock_test` 分别使用 Testcontainers 和模拟服务器。
 
 ## 串行与并行对比
 

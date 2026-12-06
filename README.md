@@ -24,149 +24,91 @@ AFS 是一组面向 Android 的文件系统抽象库，用统一的 `FileInstanc
 
 `file-system-root` 目前未在 `settings.gradle.kts` 中启用。
 
-## 环境要求
-
-- JDK 21
-- Android SDK，`compileSdk = 36`，`minSdk = 26`
-- Gradle Wrapper：使用仓库内的 `./gradlew`
-
 ## 集成
 
-AFS 发布到 Maven Central，只需确保项目使用 Maven Central：
+AFS 支持 Android API 26 及以上。当前源码使用的 `compileSdk` 见 [Gradle 版本目录](gradle/libs.versions.toml)。
+
+AFS 发布到 Maven Central。依赖 `file-system-remote` 时还需配置 JitPack，以解析其依赖的 Sardine Android。
 
 ```kotlin
 dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        maven("https://jitpack.io") {
+            content {
+                includeModule("com.github.thegrizzlylabs", "sardine-android")
+            }
+        }
     }
 }
 ```
 
-然后按需引入模块：
+从 [GitHub Releases](https://github.com/storytellerF/AFS/releases) 选择已发布到 Maven Central 的版本，按需引入模块。以下示例使用 `0.0.1-alpha2`。
 
 ```kotlin
 dependencies {
-    implementation("io.github.storytellerf:file-system:<version>")
-    implementation("io.github.storytellerf:file-system-local:<version>")
-    implementation("io.github.storytellerf:file-system-remote:<version>")
-    implementation("io.github.storytellerf:file-system-archive:<version>")
-    implementation("io.github.storytellerf:file-system-ktx:<version>")
+    val afsVersion = "0.0.1-alpha2"
+    implementation("io.github.storytellerf:file-system:$afsVersion")
+    implementation("io.github.storytellerf:file-system-local:$afsVersion")
+    implementation("io.github.storytellerf:file-system-memory:$afsVersion")
+    implementation("io.github.storytellerf:file-system-remote:$afsVersion")
+    implementation("io.github.storytellerf:file-system-archive:$afsVersion")
+    implementation("io.github.storytellerf:file-system-ktx:$afsVersion")
 }
 ```
 
 ## 基础用法
 
-获取文件实例：
+以下代码适用于 `0.0.1-alpha2`，在协程或 `suspend` 函数中调用。使用当前源码构建时参见 [Context 初始化](#context-初始化)。引入 `file-system-local` 后，可访问应用的内部文件目录。
 
 ```kotlin
 import android.net.Uri
 import com.storyteller_f.file_system.getFileInstance
-
-val uri = Uri.parse("file:///sdcard/Download/demo.txt")
-// application context 由 AndroidX Startup 自动初始化，无需传入 Context。
-val file = getFileInstance(uri)
-```
-
-读取文件信息和目录列表：
-
-```kotlin
-val info = file?.getFileInfo()
-val children = file?.list()
-```
-
-创建文件或目录：
-
-```kotlin
 import com.storyteller_f.file_system.instance.FileCreatePolicy
 
-val child = file?.toChild(
+val directory = getFileInstance(context, Uri.fromFile(context.filesDir))
+val info = directory?.getFileInfo()
+val children = directory?.list()
+val child = directory?.toChild(
     name = "new.txt",
     policy = FileCreatePolicy.Create(isFile = true)
 )
 ```
 
-跨文件系统进入子路径时，优先使用 `toChildEfficiently`：
+创建目录时使用 `FileCreatePolicy.Create(isFile = false)`。跨文件系统进入子路径时可使用 `toChildEfficiently`。引入 `file-system-archive` 后，可以用同一方法读取 ZIP 内部的路径。以下示例假设内部文件目录里已有 `demo.zip`，其中包含 `nested` 条目。
 
 ```kotlin
+import android.net.Uri
+import com.storyteller_f.file_system.getFileInstance
 import com.storyteller_f.file_system.toChildEfficiently
+import java.io.File
 
-val child = file?.toChildEfficiently("nested")
+val archive = getFileInstance(context, Uri.fromFile(File(context.filesDir, "demo.zip")))
+val nested = archive?.toChildEfficiently(context, "nested")
 ```
 
-远程文件 URI 示例：
+引入 `file-system-remote` 后，用 `RemoteSpec.toUri()` 构建 FTP、FTPS、SFTP 和 WebDAV 的 URI，用 `ShareSpec.toUri()` 构建 SMB 共享的 URI。HTTP(S) 可以直接使用 URL。
 
-```text
-ftp://user:password@example.com/path/to/file.txt
-sftp://user:password@example.com/path/to/file.txt
-smb://domain;user:password@example.com/share/path/to/file.txt
-webdav://user:password@example.com/path/to/file.txt
-https://example.com/file.txt
+```kotlin
+import android.net.Uri
+import com.storyteller_f.file_system_remote.RemoteSchemes
+import com.storyteller_f.file_system_remote.RemoteSpec
+import com.storyteller_f.file_system_remote.ShareSpec
+
+val sftpUri = RemoteSpec("example.com", 22, "user", "password", RemoteSchemes.SFTP).toUri()
+val smbUri = ShareSpec("example.com", 445, "user", "password", RemoteSchemes.SMB, "share").toUri()
+val httpsUri = Uri.parse("https://example.com/file.txt")
 ```
 
-ZIP 内部文件可以通过 `file-system-archive` 自动构建嵌套 URI；当当前 `FileInstance` 是 `.zip` 文件时，`toChildEfficiently(name)` 会尝试进入归档内容。
-
-## 构建与测试
-
-构建全部模块：
-
-```shell
-./gradlew build
-```
-
-运行单元测试：
-
-```shell
-./gradlew test
-```
-
-运行静态检查：
-
-```shell
-./gradlew detekt
-```
-
-生成覆盖率报告：
-
-```shell
-./gradlew koverHtmlReport
-```
-
-## 发布
-
-发布到 Maven Local：
-
-```shell
-./gradlew clean -xtest -xlint assemble publishToMavenLocal \
-  -Pgroup=io.github.storytellerf \
-  -Pversion=<version>
-```
-
-发布到 Maven Central 需要 Central Portal 凭据和 GPG 签名密钥：
-
-```shell
-./gradlew publishAllPublicationsToMavenCentralRepository \
-  -PmavenCentralUsername=<central-username> \
-  -PmavenCentralPassword=<central-password> \
-  -PsigningInMemoryKey=<base64-gpg-private-key> \
-  -PsigningInMemoryKeyPassword=<gpg-passphrase> \
-  -Pgroup=io.github.storytellerf \
-  -Pversion=<version>
-```
-
-发布关联形如 `v1.2.3` tag 的 GitHub Release（包括预发布）时，GitHub Actions 会使用 `CENTRAL_USERNAME`、`CENTRAL_PASSWORD`、`GPG_PRIVATE_KEY` 和 `GPG_PASSPHRASE` secrets 自动发布，版本号从 Release 关联的 tag 去掉 `v` 前缀得到。仅推送 tag 不会触发发布。
-
-## 开发说明
-
-并行构建、Detekt 写入边界及验证流程见 [DEVELOPMENT.md](DEVELOPMENT.md)。
-
-- 新增文件系统实现时，实现 `FileInstanceFactory` 或 `FileInstanceFactory2`，并在 `src/main/resources/META-INF/services/com.storyteller_f.file_system.FileInstanceFactory` 中注册。
-- 如需接入 NIO `FileSystemProvider`，同时在 `src/main/resources/META-INF/services/java.nio.file.spi.FileSystemProvider` 中注册。
-- Android 本地存储路径在不同系统版本上行为不同，修改 `file-system-local` 后建议同时运行本地单元测试和 Android instrumentation 测试。
-- `file-system-remote` 的部分测试依赖 Testcontainers 和网络服务模拟环境。
+与本地 URI 一样，将这些 URI 传给 `getFileInstance`。
 
 ### Context 初始化
 
-`file-system` 通过 AndroidX Startup 自动保存 application context。`getFileInstance(uri, policy)`、`getFileSystemPrefix(uri)`、`toChildEfficiently(name, policy)` 和 `toParentEfficiently()` 均无需传入 Context；旧调用需删除 Context 参数。工厂接口仍接收由核心模块提供的 application context。
+当前主分支的 `file-system` 通过 AndroidX Startup 自动保存 application context。`getFileInstance(uri, policy)`、`getFileSystemPrefix(uri)`、`toChildEfficiently(name, policy)` 和 `toParentEfficiently()` 均无需传入 Context；旧调用需删除 Context 参数。工厂接口仍接收由核心模块提供的 application context。
 
 如果宿主禁用了 Startup 自动初始化，请在首次访问文件前调用 `AppInitializer.getInstance(context).initializeComponent(FileSystemInitializer::class.java)`。其他 Startup initializer 如果需要访问 AFS，应将 `FileSystemInitializer::class.java` 加入其 `dependencies()`。
+
+## 开发
+
+构建、测试、发布及文件系统扩展说明见 [开发与验证](DEVELOPMENT.md)。
